@@ -1,0 +1,2 @@
+# Invented example for tests: client puts a classic method first (like macOS 26 /etc/ssh/crypto.conf).
+KexAlgorithms ^ecdh-sha2-nistp256

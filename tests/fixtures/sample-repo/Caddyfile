@@ -1,0 +1,6 @@
+shop.example.com, www.shop.example.com {
+	tls {
+		curves x25519 secp256r1
+	}
+	reverse_proxy localhost:8080
+}

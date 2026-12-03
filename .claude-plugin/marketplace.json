@@ -1,0 +1,21 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "pq-ready",
+  "description": "PQ Ready, a free Claude Code plugin by RAGbase",
+  "owner": {
+    "name": "RAGbase"
+  },
+  "plugins": [
+    {
+      "name": "pq-ready",
+      "description": "Find and fix cryptography that is not post-quantum ready in your code, servers and cloud (TLS and SSH with ML-KEM, app encryption, runtimes).",
+      "version": "0.1.0",
+      "author": {
+        "name": "RAGbase"
+      },
+      "category": "security",
+      "homepage": "https://github.com/ragbase/pq-ready",
+      "source": "./"
+    }
+  ]
+}

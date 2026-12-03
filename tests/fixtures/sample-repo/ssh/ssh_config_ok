@@ -1,0 +1,4 @@
+# Invented example for tests: post-quantum first, must not be reported.
+KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
+Host build
+    HostName build.example.com

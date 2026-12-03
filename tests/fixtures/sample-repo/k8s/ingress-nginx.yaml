@@ -1,0 +1,15 @@
+# Invented example for tests.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ingress-nginx-controller
+data:
+  ssl-ecdh-curve: "X25519:prime256v1"
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+spec:
+  rules:
+    - host: k8s.example.com

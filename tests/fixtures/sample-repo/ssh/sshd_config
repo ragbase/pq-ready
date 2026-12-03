@@ -1,0 +1,4 @@
+# Invented example for tests: server list with no post-quantum method.
+Port 22
+PasswordAuthentication no
+KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256
