@@ -17,7 +17,7 @@ import os
 import re
 import sys
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 MAX_BYTES = 1_500_000
 
 SKIP_DIRS = {
@@ -52,7 +52,8 @@ def ssh_kex_check(m, line, lines, i, rel, ctx):
         return None  # appends to the defaults, which keep post-quantum (OpenSSH 9.0+)
     if val.startswith("-"):
         if PQ_SSH_RE.search(val):
-            return {"title": "SSH config removes the post-quantum key exchange"}
+            return {"title": "SSH config removes the post-quantum key exchange",
+                    "fix": "Take the post-quantum names out of the removal list."}
         return None
     algs = [a for a in val.lstrip("^").split(",") if a]
     if algs and PQ_SSH_RE.search(algs[0]):
@@ -66,29 +67,44 @@ def ssh_kex_check(m, line, lines, i, rel, ctx):
         if is_server:
             return None  # defaults (with post-quantum) still follow on the server side
         return {"title": "SSH client puts a classic key exchange first, so post-quantum is not used",
-                "fix": "Delete the line. To beat a system default (macOS /etc/ssh/crypto.conf), use " + SSH_CLIENT_LINE
-                       + " where `ssh -Q kex` lists both names (OpenSSH 9.9+)."}
+                "fix": "Delete the line. If the file must win over a system default (macOS /etc/ssh/crypto.conf), use `"
+                       + SSH_DEFAULTS_LINE + "`: the client then uses its built-in defaults, post-quantum first on "
+                       "OpenSSH 9.0+, and OpenSSH 7.5+ accepts it. Only on a machine whose `ssh -Q kex` lists both "
+                       "names (OpenSSH 9.9+): `" + SSH_CLIENT_LINE + "`."}
     rm = ssh_removal_list(algs)
     if is_server:
-        fix = ("Replace the line with `%s`: it keeps your classic methods, OpenSSH 9.0+ puts post-quantum first, "
-               "and sshd accepts it on every version. Do not just delete the line: that can turn finite-field DH back on."
-               % rm) if rm else "Delete the line: the defaults keep your methods and add post-quantum (OpenSSH 9.0+)."
+        fix = ("Replace the line with `%s` (OpenSSH 7.5+, check with sshd -t): the defaults keep their order, so "
+               "OpenSSH 9.0+ offers post-quantum first, and your classic methods stay. Do not just delete the line: "
+               "that can turn finite-field DH back on." % rm) if rm else \
+            "Delete the line: the defaults keep your methods and add post-quantum (OpenSSH 9.0+)."
     else:
-        fix = ("On a machine you know: %s (names from `ssh -Q kex`). In a config shared across OpenSSH versions: `%s`."
-               % (SSH_CLIENT_LINE, rm or "delete the line"))
+        shared = ("`%s` (OpenSSH 7.5+)" % rm) if rm else "delete the line"
+        fix = ("In a file that several OpenSSH versions read: %s. On a machine you know, with OpenSSH 9.9+: `%s`."
+               % (shared, "KexAlgorithms " + ",".join(SSH_PQ_NAMES + algs)))
+    legacy = [a for a in algs if a.lower() in SSH_LEGACY]
+    if legacy:
+        fix += (" Note: the defaults do not have %s, so a removal list drops it. If old peers still need it, put the "
+                "post-quantum names that `ssh -Q kex` lists at the head of your list instead." % ", ".join(legacy))
     return {"fix": fix}
 
 
-SSH_CLIENT_LINE = "KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com"
+SSH_PQ_NAMES = ["mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com"]
+SSH_CLIENT_LINE = "KexAlgorithms ^" + ",".join(SSH_PQ_NAMES)
+# A removal list of a method that is not in the defaults: the client keeps its built-in defaults (OpenSSH 7.5+).
+SSH_DEFAULTS_LINE = "KexAlgorithms -diffie-hellman-group1-sha1"
 SSH_DH = ["diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512",
           "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1",
           "diffie-hellman-group1-sha1"]
+# Not in the defaults of OpenSSH 8.2+ (group14-sha1 left in 8.2, the other two earlier): a removal list cannot keep them.
+SSH_LEGACY = ("diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1", "diffie-hellman-group1-sha1")
 
 
 def ssh_removal_list(algs):
-    """A KexAlgorithms removal list that keeps exactly the classic methods of an explicit list.
+    """A KexAlgorithms removal list that keeps the classic methods of an explicit list.
 
-    The defaults keep their order (post-quantum first on OpenSSH 9.0+), and sshd accepts unknown names in it."""
+    The defaults keep their order (post-quantum first on OpenSSH 9.0+). OpenSSH 7.5+ accepts a removal list, also
+    with names it does not know. It cannot keep a method that is not in the defaults (SSH_LEGACY), and
+    curve25519-sha256@libssh.org stays with curve25519-sha256 (the same method under its old name)."""
     keep = {a.lower() for a in algs}
     rm = []
     if not any(a.startswith("diffie-hellman") for a in keep):
@@ -238,7 +254,8 @@ RULES = [
          pat=r"ssl-ecdh-curve[\"']?\s*:\s*\S+", ok=PQ_TLS,
          title="ingress-nginx limits TLS key exchange to classic groups",
          fix="If the controller runs on OpenSSL 3.5+ (kubectl exec <pod> -- nginx -V): "
-             "ssl-ecdh-curve: \"X25519MLKEM768:X25519:prime256v1\". If you do not know: remove the key."),
+             "ssl-ecdh-curve: \"X25519MLKEM768:X25519:prime256v1\". If you do not know: remove the key "
+             "(if it was the only key, leave data: {})."),
     dict(id="TLS-APACHE-GROUPS", sev="P1", area="TLS config", need=["sslopensslconfcmd"],
          pat=r"(?i)SSLOpenSSLConfCmd\s+(Curves|Groups)\s+\S+", ok=PQ_TLS,
          title="Apache limits TLS key exchange to classic groups",
@@ -252,7 +269,9 @@ RULES = [
     dict(id="TLS-CADDY-GROUPS", sev="P1", area="TLS config", need=["curves"], files=r"(?i)caddy",
          pat=r"^\s*curves\s+\S+", ok=PQ_TLS,
          title="Caddy limits TLS key exchange to classic groups",
-         fix="Remove the curves line (Caddy 2.10+ uses x25519mlkem768 by default) or put x25519mlkem768 first."),
+         fix="Remove the curves line. If the tls block is then empty, remove the block too (Caddy rejects an empty "
+             "tls block). Caddy 2.10+ then uses x25519mlkem768 by default. On a known Caddy 2.10+ you can instead "
+             "put x25519mlkem768 first."),
     dict(id="TLS-TRAEFIK-GROUPS", sev="P1", area="TLS config", need=["curvepreferences"],
          files=r"(?i)\.(ya?ml|toml|json)$", pat=r"(?i)curvePreferences", ok=PQ_TLS, win=6,
          title="Traefik limits TLS key exchange to classic groups",
@@ -268,7 +287,8 @@ RULES = [
     dict(id="TLS-GO-GROUPS", sev="P1", area="TLS in code", need=["curvepreferences"], files=r"\.go$",
          pat=r"CurvePreferences\s*:", ok=r"X25519MLKEM768", win=4,
          title="Go TLS config sets CurvePreferences without X25519MLKEM768",
-         fix="Remove CurvePreferences (Go 1.24+ default includes X25519MLKEM768) or add tls.X25519MLKEM768 first."),
+         fix="Remove CurvePreferences (with a Go 1.24+ toolchain and go 1.24+ in go.mod, the default includes "
+             "X25519MLKEM768) or add tls.X25519MLKEM768 first."),
     dict(id="TLS-GODEBUG-OFF", sev="P1", area="TLS config", need=["tlsmlkem=0", "tlskyber=0"],
          pat=r"tls(mlkem|kyber)=0", comments=True,
          title="GODEBUG turns the post-quantum TLS key exchange off",
@@ -329,7 +349,9 @@ RULES = [
     dict(id="RT-GO-VERSION", sev="P2", area="Runtime", files=r"(^|/)go\.mod$", need=["go "],
          pat=r"^\s*go\s+1\.(\d+)(?:\.\d+)?\s*$", fn=go_mod_check,
          title="go.mod go line older than 1.24: ML-KEM off by default",
-         fix="Set `go 1.24` (or later) in go.mod, or add `godebug tlsmlkem=1`."),
+         fix="Set `go 1.24` (or later) in go.mod, and move CI and the Dockerfiles to Go 1.24+ in the same change "
+             "(golang images set GOTOOLCHAIN=local, so an older image fails the build). If you cannot raise the go "
+             "line: `godebug tlsmlkem=1` in go.mod, which also needs a Go 1.24+ toolchain."),
     dict(id="RT-DOCKER-BASE", sev="P2", area="Runtime",
          files=r"(?i)(^|/)(dockerfile|containerfile)[^/]*$|\.dockerfile$", need=["from"],
          pat=r"(?i)^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", fn=docker_check,

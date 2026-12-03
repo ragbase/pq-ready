@@ -22,7 +22,7 @@ import ssl
 import subprocess
 import sys
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 PQ_SSH_KNOWN = ["mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com", "sntrup761x25519-sha512"]
 PQ_SSH_FIX = ["mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com"]
 PQ_SSH_RE = re.compile(r"mlkem768x25519|sntrup761x25519")

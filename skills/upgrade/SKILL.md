@@ -22,8 +22,10 @@ Arguments: $ARGUMENTS
 2. **Recipes.** Read `${CLAUDE_PLUGIN_ROOT}/reference/recipes.md`. Use the recipe for each finding's rule id or probe status.
 3. **Versions.** Before you write an algorithm name into a file, find the version of the software that reads that file:
    - on a machine you can reach, run it: `openssl version`, `nginx -V`, `ssh -Q kex`, `node -p process.versions.openssl`, `go version`;
-   - for a repo file, read it from the repo: Dockerfile base image, go.mod, `.nvmrc`, package.json `engines`, Helm values, image tags;
-   - if you cannot find it, use the recipe's "version unknown" path: delete a line that only limits TLS groups, or use an SSH removal list. Never add a name that old versions reject: OpenSSL 3.0 rejects `X25519MLKEM768`, also with a `?` prefix, and nginx then fails to start; sshd rejects unknown names in a plain or `^` list.
+   - for a repo file, read it from the repo: Dockerfile base image, go.mod, `.nvmrc`, package.json `engines`, Helm values, image tags. A major version alone (`24` in `.nvmrc`, `node:24`) does not prove the minor version: treat it as unknown;
+   - version unknown: use the recipe's "version unknown" path. TLS: delete the line that limits the groups. SSH: use a removal list (`KexAlgorithms -...`, OpenSSH 7.5+); for a client file in the repo, follow the recipe "Client config in a repository";
+   - version known but too old (for example OpenSSL 3.0, Node 22.12, Go 1.23): do not add the name. Use the same path, or upgrade the runtime first (P2) and add the name after the upgrade.
+   Never add a name that the software does not know: OpenSSL 3.0 rejects `X25519MLKEM768`, also with a `?` prefix, and nginx then fails to start; `ssh` and `sshd` reject an unknown name in a plain, `+` or `^` list.
 4. **Repo changes (small edits).** One finding per change, explained in one line. Then run what the repo has: build, lint and tests, plus config checks for the edited files when the tool is installed (`sshd -t -f <file>`, `caddy validate --config <file>`, `terraform validate`, `gofmt -l`, `node --check`). Write down each check you could not run.
 5. **Migrations (no edits in this run).** APP-RSA-ENCRYPT, APP-ECDH, APP-JWE-CLASSIC and KEY-PRIVATE-IN-REPO change key types, data formats or secrets that other systems use. Do not edit them. For each one, write a short plan in `PQ_REPORT.md` under "Migrations to plan": the library, the key change, how old data stays readable, and who else must change. Ask the user before you start one. P3 signature items: no change unless the user asks.
 6. **Infra changes (each one needs a yes).** For each server, cloud resource or file outside the repo, show the exact change and ask the user for a yes for that one item. Then:
@@ -39,7 +41,7 @@ Arguments: $ARGUMENTS
 ## Hard rules
 
 - Never write an algorithm name that the software on that machine does not know (step 3).
-- Never weaken another setting. Deleting a line that limits SSH methods brings back the defaults, and on OpenSSH 9.x that turns finite-field DH back on in sshd. Use the removal list from the recipes: it keeps exactly the old classic methods.
+- Never weaken another setting. Deleting a line that limits SSH methods brings back the defaults, and on OpenSSH 9.x that turns finite-field DH back on in sshd. Use the removal list from the recipes: it keeps the classic methods of the old list that are still in the OpenSSH defaults (the recipe names the exceptions).
 - Post-quantum goes first, and the classic methods stay after it, so older clients still connect.
 - SSH server changes: keep the current session open, run `sshd -t`, reload (do not restart), and open a second session to test before you close the first.
 - Do not touch signatures, certificates or code signing unless the user asks. They are P3.

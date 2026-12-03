@@ -1,7 +1,7 @@
 {
   "name": "pq-ready",
   "displayName": "PQ Ready",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Find and fix cryptography that is not post-quantum ready in your code, servers and cloud: TLS and SSH key exchange (ML-KEM), app encryption, runtimes and base images. Checks are read-only; changes to servers happen only with your yes.",
   "author": {
     "name": "RAGbase",

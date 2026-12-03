@@ -64,10 +64,15 @@ class ScanSample(unittest.TestCase):
         self.assertNotIn("api.shop.example.com", e["referenced_third_party"])
 
     def test_fix_texts(self):
-        fixes = {f["file"]: f["fix"] for f in self.res["findings"] if f["rule"] in ("SSH-KEX", "IAC-AWS-LB-POLICY")}
+        fixes = {f["file"]: f["fix"] for f in self.res["findings"]
+                 if f["rule"] in ("SSH-KEX", "IAC-AWS-LB-POLICY", "TLS-CADDY-GROUPS", "RT-GO-VERSION")}
         self.assertIn("KexAlgorithms -diffie-hellman-*,ecdh-sha2-nistp384,ecdh-sha2-nistp521", fixes["ssh/sshd_config"])
+        self.assertIn("OpenSSH 7.5+", fixes["ssh/sshd_config"])
         self.assertIn("Delete the line", fixes["ssh/ssh_config_bad"])
+        self.assertIn("`KexAlgorithms -diffie-hellman-group1-sha1`", fixes["ssh/ssh_config_bad"])
         self.assertIn("ELBSecurityPolicy-TLS13-1-2-PQ-2025-09", fixes["infra/main.tf"])
+        self.assertIn("empty", fixes["Caddyfile"])
+        self.assertIn("GOTOOLCHAIN=local", fixes["go.mod"])
 
     def test_referenced_classes(self):
         ref = pq_scan.classify_referenced(
@@ -125,6 +130,34 @@ class Helpers(unittest.TestCase):
                          "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521")
         self.assertEqual(rm(["ecdh-sha2-nistp256"]),
                          "KexAlgorithms -diffie-hellman-*,ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256*")
+
+
+class ScanSshCases(unittest.TestCase):
+    def fixes(self, name, text):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+            res = pq_scan.scan(d)
+        return [f["fix"] for f in res["findings"] if f["rule"] == "SSH-KEX"]
+
+    def test_client_explicit_list(self):
+        fix, = self.fixes("ssh_config", "KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256\n")
+        self.assertIn("`KexAlgorithms -diffie-hellman-*,ecdh-sha2-nistp384,ecdh-sha2-nistp521` (OpenSSH 7.5+)", fix)
+        self.assertIn("`KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,"
+                      "curve25519-sha256,ecdh-sha2-nistp256`", fix)
+
+    def test_server_legacy_method(self):
+        fix, = self.fixes("sshd_config", "KexAlgorithms curve25519-sha256,diffie-hellman-group14-sha1\n")
+        self.assertIn("defaults do not have diffie-hellman-group14-sha1", fix)
+
+    def test_removal_list_with_pq_name(self):
+        fix, = self.fixes("sshd_config", "KexAlgorithms -sntrup761x25519-sha512@openssh.com\n")
+        self.assertIn("Take the post-quantum names out", fix)
+
+    def test_lists_that_keep_post_quantum(self):
+        for text in ("KexAlgorithms +diffie-hellman-group14-sha1\n", "KexAlgorithms -diffie-hellman-*\n",
+                     "KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n"):
+            self.assertEqual(self.fixes("ssh_config", text), [], text)
 
 
 class ScanPrivateKey(unittest.TestCase):
