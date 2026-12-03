@@ -12,22 +12,24 @@ The live probe is the truth. A config line can only allow ML-KEM; the library un
 | Go `crypto/tls` | Go 1.24, with `go 1.24`+ in go.mod | `go version`, go.mod |
 | Caddy | 2.10 | `caddy version` |
 | nginx, Apache, HAProxy, Python, Ruby, PHP | the OpenSSL they run on (3.5+) | `nginx -V`, `haproxy -vv` |
-| Node.js | the OpenSSL it runs on (3.5+) | `node -p process.versions.openssl` |
+| Node.js official builds | 22.20, 24.5, 25 and 26 (they bundle OpenSSL 3.5+); distro packages use the system OpenSSL | `node -p process.versions.openssl` |
 | Browsers (Chrome, Edge, Firefox, Safari) | already on | nothing to do |
 
-- **TLS-NGINX-GROUPS:** `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;` Without the line, nginx on OpenSSL 3.5+ already offers ML-KEM. Test with `nginx -t`, then `systemctl reload nginx`.
+**Version unknown?** If you cannot check the version on the machine that reads the file, delete a line that only limits TLS groups. On OpenSSL 3.5+ the defaults include X25519MLKEM768. On older OpenSSL the server still starts and stays classic until the runtime upgrade (P2). Do not write `X25519MLKEM768` for an unknown version: OpenSSL 3.0 rejects it, also with a `?` prefix, and nginx, Apache or HAProxy then fail to start. Deleting the line also allows OpenSSL's other default groups (X448, P-384, P-521, FFDHE); all are sound classic groups. Say so in the report.
+
+- **TLS-NGINX-GROUPS:** OpenSSL 3.5+ confirmed: `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`. Version unknown: delete the line. Test with `nginx -t`, then `systemctl reload nginx`.
 - **nginx on OpenSSL before 3.5** (probe says CLASSIC, `pq_probe.py server` says "nginx uses OpenSSL 3.0"): choose one.
   1. Put a PQ-capable proxy on port 443 in front (Caddy 2.10+ is the quickest), and move nginx to a local port.
   2. Upgrade the OS to one with OpenSSL 3.5+ (Debian 13, Ubuntu 25.10 or 26.04, RHEL 10, Alpine 3.22+). Plan a maintenance window.
-- **TLS-K8S-NGINX-GROUPS:** set `ssl-ecdh-curve: "X25519MLKEM768:X25519:prime256v1"` in the ingress-nginx ConfigMap, on a controller image built with OpenSSL 3.5+ (`kubectl exec <pod> -- nginx -V`).
-- **TLS-APACHE-GROUPS:** `SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:prime256v1`, then `apachectl configtest`.
-- **TLS-HAPROXY-GROUPS:** `ssl-default-bind-curves X25519MLKEM768:X25519:P-256` in `global`, on HAProxy built with OpenSSL 3.5+ (`haproxy -vv`), then `haproxy -c -f <file>`.
+- **TLS-K8S-NGINX-GROUPS:** controller on OpenSSL 3.5+ (`kubectl exec <controller pod> -- nginx -V`): `ssl-ecdh-curve: "X25519MLKEM768:X25519:prime256v1"` in the ingress-nginx ConfigMap. Version unknown: remove the `ssl-ecdh-curve` key.
+- **TLS-APACHE-GROUPS:** OpenSSL 3.5+: `SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:prime256v1`. Version unknown: delete the line. Then `apachectl configtest`.
+- **TLS-HAPROXY-GROUPS:** `haproxy -vv` shows OpenSSL 3.5+: `ssl-default-bind-curves X25519MLKEM768:X25519:P-256` in `global`. Version unknown: delete the line. Then `haproxy -c -f <file>`.
 - **TLS-CADDY-GROUPS:** remove the `curves` line, or put `x25519mlkem768` first. Caddy 2.10+ does the rest. `caddy validate`, then reload.
-- **TLS-TRAEFIK-GROUPS / TLS-ENVOY-GROUPS:** put `X25519MLKEM768` first in the list, or remove the list, on a build that supports it.
-- **TLS-OPENSSL-CNF-GROUPS:** `Groups = X25519MLKEM768:X25519:prime256v1` (OpenSSL 3.5+).
-- **TLS-GO-GROUPS:** remove `CurvePreferences`, or put `tls.X25519MLKEM768` first.
+- **TLS-TRAEFIK-GROUPS / TLS-ENVOY-GROUPS:** remove the list, or put `X25519MLKEM768` first on a build that supports it.
+- **TLS-OPENSSL-CNF-GROUPS:** `Groups = X25519MLKEM768:X25519:prime256v1` (OpenSSL 3.5+ only; else delete the line).
+- **TLS-GO-GROUPS:** remove `CurvePreferences` (needs `go 1.24`+ in go.mod), or put `tls.X25519MLKEM768` first (the constant exists from Go 1.24, so an older Go fails to build instead of failing silently).
 - **TLS-GODEBUG-OFF:** remove `tlsmlkem=0` or `tlskyber=0` from the environment, Dockerfile or `//go:debug` lines.
-- **TLS-NODE-GROUPS:** `ecdhCurve: 'X25519MLKEM768:X25519:P-256'` on a Node that runs OpenSSL 3.5+, or remove the option.
+- **TLS-NODE-GROUPS:** Node 22.20+, 24.5+ or 26 (official builds): `ecdhCurve: 'X25519MLKEM768:X25519:P-256'`. Version unknown: remove the option.
 - **TLS-PY-GROUPS:** remove `set_ecdh_curve()`. Python on OpenSSL 3.5+ offers ML-KEM by default.
 - **TLS-JAVA-GROUPS:** put `X25519MLKEM768` first in `jdk.tls.namedGroups` only if your JDK lists it as supported; else remove the setting and plan a JDK upgrade.
 - **TLS-RUSTLS-GROUPS:** use the provider's default groups (recent rustls with aws-lc-rs includes X25519MLKEM768), or add it first.
@@ -37,36 +39,55 @@ The live probe is the truth. A config line can only allow ML-KEM; the library un
 
 ## Cloud (P1)
 
-- **IAC-AWS-LB-POLICY / AWS load balancers:** list the post-quantum policies with `aws elbv2 describe-ssl-policies --query "SslPolicies[?contains(Name,'PQ')].Name" --output text`, pick the one closest to the current policy (same TLS versions), and set it in the infrastructure code (`ssl_policy` in Terraform, `SslPolicy` in CloudFormation). Direct change only with the user's yes: `aws elbv2 modify-listener --listener-arn <arn> --ssl-policy <policy>`. Probe again.
+- **IAC-AWS-LB-POLICY / AWS load balancers:** keep the same lowest TLS version and the same variant, and take the PQ policy of that family. The scanner prints the exact name. AWS list on 3 Dec 2026 (Application and Network Load Balancers):
+
+  | Current policy | Post-quantum policy |
+  |---|---|
+  | `ELBSecurityPolicy-TLS13-1-2-2021-06`, `ELBSecurityPolicy-TLS-1-2-2017-01`, `ELBSecurityPolicy-TLS-1-2-Ext-2018-06`, `ELBSecurityPolicy-FS-1-2-2019-08` | `ELBSecurityPolicy-TLS13-1-2-PQ-2025-09` |
+  | `ELBSecurityPolicy-TLS13-1-2-Res-2021-06`, `ELBSecurityPolicy-FS-1-2-Res-2020-10` | `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09` |
+  | `ELBSecurityPolicy-TLS13-1-2-Ext1-2021-06` / `-Ext2-2021-06` | `ELBSecurityPolicy-TLS13-1-2-Ext1-PQ-2025-09` / `-Ext2-PQ-2025-09` |
+  | `ELBSecurityPolicy-TLS13-1-3-2021-06` | `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` |
+  | `ELBSecurityPolicy-2016-08` (the old default), `ELBSecurityPolicy-TLS13-1-0-2021-06`, other TLS 1.0 policies | `ELBSecurityPolicy-TLS13-1-0-PQ-2025-09` |
+  | TLS 1.1 policies | `ELBSecurityPolicy-TLS13-1-2-PQ-2025-09` (drops TLS 1.1 clients), or `-TLS13-1-0-PQ-2025-09` to keep them |
+  | `...-FIPS-2023-04` policies | the same name with `-FIPS-PQ-2025-09` |
+
+  CNSA 2.0 policies (`...-CNSA2-...-FIPS-PQ-2026-07`) exist for Application Load Balancers that need them. Confirm with `aws elbv2 describe-ssl-policies --query "SslPolicies[?contains(Name,'PQ')].Name" --output text` when the AWS CLI is available. Set it in the infrastructure code (`ssl_policy` in Terraform, `SslPolicy` in CloudFormation). Direct change only with the user's yes: `aws elbv2 modify-listener --listener-arn <arn> --ssl-policy <policy>`. Probe again.
 - **CloudFront, Google Cloud, Azure, Cloudflare:** probe the endpoint. If it is CLASSIC, look up the provider's current post-quantum setting for that service (TLS policy, SSL policy or zone setting), change it in the infrastructure code, and probe again.
 - **Cloudflare to origin:** the edge already does post-quantum; the origin link uses the origin's own TLS stack. Fix the origin like any server.
 
 ## SSH (P1)
 
-- **Client (SSH-KEX in a client config, or `pq_probe.py local` / `ssh` says CLIENT-FIX):** add one line at the top of `~/.ssh/config` (before any `Host` block). Build it only from names that `ssh -Q kex` prints:
+- **Client on a machine you know** (`pq_probe.py local` or `ssh` says CLIENT-FIX): add one line at the top of `~/.ssh/config` (before any `Host` block). Build it only from names that `ssh -Q kex` prints on that machine:
   `KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com`
-  The `^` puts them first and keeps the defaults after them, so servers without post-quantum still connect. Your file wins over system files, including the macOS `/etc/ssh/crypto.conf`, which puts `ecdh-sha2-nistp256` first. Check: `ssh -v <host> true 2>&1 | grep "kex: algorithm"`.
-- **Server (SERVER-FIX):** OpenSSH 9.0+ offers `sntrup761x25519-sha512@openssh.com` by default, 9.9+ adds `mlkem768x25519-sha256`, 10.0+ prefers it. If `sshd -T | grep kexalgorithms` shows no post-quantum name, remove the `KexAlgorithms` line from `sshd_config` (and from files in `sshd_config.d/`) or prepend the names that `ssh -Q kex` lists on that server. Then `sshd -t`, reload, and test from a second session before you close the first. If OpenSSH is older than 9.0, upgrade the package or the OS.
+  The `^` puts them first and keeps the defaults after them, so servers without post-quantum still connect. Your file wins over system files, including the macOS `/etc/ssh/crypto.conf`, which puts `ecdh-sha2-nistp256` first. Check: `ssh -v <host> true 2>&1 | grep "kex: algorithm"`. `~/.ssh/config` is outside the repo: the upgrade skill asks before it changes it and keeps a backup.
+- **Client config in a repository** (SSH-KEX in a client file, used with different OpenSSH versions): delete a line that puts a classic method first. If the file must win over a system default such as the macOS one, use a removal list, for example `KexAlgorithms -diffie-hellman-group1-sha1`. A removal list starts from the built-in defaults (post-quantum first on OpenSSH 9.0+), and OpenSSH accepts it on every version, because it does not check names in a removal list.
+- **Server (SERVER-FIX, or SSH-KEX in sshd_config):** OpenSSH 9.0+ offers `sntrup761x25519-sha512@openssh.com` by default, 9.9+ adds `mlkem768x25519-sha256`, 10.0+ prefers it. If `sshd -T | grep kexalgorithms` shows no post-quantum name, an explicit `KexAlgorithms` list in `sshd_config` (or in `sshd_config.d/`) is in the way.
+  - Do not just delete the line: the defaults come back, and on OpenSSH 9.x they include finite-field DH (`diffie-hellman-*`), which the old list may have excluded on purpose.
+  - Version unknown (for example a file in a repo): replace the list with a removal list that removes the classic methods the old list did not allow. Example: `KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256` becomes `KexAlgorithms -diffie-hellman-*,ecdh-sha2-nistp384,ecdh-sha2-nistp521`. The scanner prints the exact line. The defaults keep their order, so OpenSSH 9.0+ puts post-quantum first, and an older sshd keeps the same classic methods as before.
+  - Version known: put the post-quantum names that `ssh -Q kex` lists on that server at the head of the old list.
+  Then `sshd -t`, reload, and test from a second session before you close the first. If OpenSSH is older than 9.0, upgrade the package or the OS.
 
-## App encryption (P1)
+## App encryption (P1, migration)
 
-- **APP-RSA-ENCRYPT / APP-ECDH:** data or keys encrypted with RSA, ECDH or X25519 can be recorded now and decrypted later. Move to a hybrid KEM: derive the symmetric key from both an X25519 and an ML-KEM-768 shared secret (the X-Wing construction does this), then keep AES-256-GCM or ChaCha20-Poly1305 for the data. Use a vetted library, never your own code:
-  - Go: `crypto/mlkem` (Go 1.24+) with `crypto/ecdh`, or `github.com/cloudflare/circl` (X-Wing).
-  - Java: `KEM.getInstance("ML-KEM")` (JDK 24+), or Bouncy Castle.
-  - Rust: `aws-lc-rs` or the RustCrypto `ml-kem` crate.
+These change key types and data formats that other systems read, so they are migrations, not small edits. The upgrade skill writes a plan in `PQ_REPORT.md` and asks before it starts one.
+
+- **APP-RSA-ENCRYPT / APP-ECDH:** data or keys encrypted with RSA, ECDH or X25519 can be recorded now and decrypted later. Move to a hybrid KEM that combines X25519 and ML-KEM-768 (the X-Wing construction does this), then keep AES-256-GCM or ChaCha20-Poly1305 for the data. Use a vetted library that does the whole hybrid construction; do not combine the two secrets with your own code:
+  - Go: `github.com/cloudflare/circl/kem/xwing` (X-Wing).
+  - Java: `KEM.getInstance("ML-KEM")` (JDK 24+) inside a vetted hybrid scheme, or Bouncy Castle.
+  - Rust: `aws-lc-rs`, or the RustCrypto `x-wing` and `ml-kem` crates.
   - Python: `liboqs-python` (Open Quantum Safe), or `cryptography` if your installed version documents ML-KEM.
-  - Node.js: the built-in ML-KEM functions of Node builds on OpenSSL 3.5+ (check your version's `crypto` docs), or `@noble/post-quantum`.
-  - C and C++: OpenSSL 3.5+ (`EVP_PKEY` "ML-KEM-768"), or liboqs.
+  - Node.js: `@noble/post-quantum` (it includes X-Wing), or the built-in ML-KEM of Node builds on OpenSSL 3.5+ (check your version's `crypto` docs).
+  - C and C++: OpenSSL 3.5+ (`EVP_PKEY` "ML-KEM-768", hybrid groups in TLS), or liboqs.
   - Files and backups: age versions with post-quantum recipients, or GnuPG 2.5+ with ML-KEM keys.
-  Plan the change: old data stays readable with the old key; new data uses the hybrid key; re-encrypt long-lived data.
+  Plan: old data stays readable with the old key; new data uses the hybrid key; re-encrypt long-lived data; every peer that decrypts must move at the same time.
 - **APP-JWE-CLASSIC (P2):** keep encrypted tokens short-lived; move to an ML-KEM JWE algorithm when your JOSE library supports it.
-- **KEY-PRIVATE-IN-REPO:** remove the key from the repository and from its history, then rotate it.
+- **KEY-PRIVATE-IN-REPO:** if git tracks the file, remove it from the repository and from its history, then rotate the key. If git does not track it, add it to `.gitignore` or move it out.
 
 ## Runtimes and images (P2)
 
-- **RT-DOCKER-BASE:** move to a base with OpenSSL 3.5+ (Debian 13 trixie, Ubuntu 25.10 or 26.04, Alpine 3.22+, RHEL 10), `golang:1.24`+, `caddy:2.10`+, or a Node image whose `node -p process.versions.openssl` prints 3.5+. Rebuild and run the tests.
+- **RT-DOCKER-BASE:** move to a base with OpenSSL 3.5+ (Debian 13 trixie, Ubuntu 25.10 or 26.04, Alpine 3.22+, RHEL 10), a supported `golang` image (1.26 or 1.27 in Dec 2026; ML-KEM needs 1.24+), `caddy:2.10`+, or `node:22` (22.20+), `node:24` (24.5+) or `node:26`. Multi-stage builds: a Go or Caddy build stage matters, because the binary carries its own TLS code; for other languages only the final stage ships. Rebuild and run the tests.
 - **RT-GO-VERSION:** set `go 1.24` (or later) in go.mod. Below 1.24 the go line keeps ML-KEM off by default even with a new toolchain. If you cannot raise it, add `godebug tlsmlkem=1` to go.mod.
-- **RT-NODE-VERSION:** move `.nvmrc` / `.node-version` to a release that runs OpenSSL 3.5+.
+- **RT-NODE-VERSION:** move `.nvmrc`, `.node-version` or `.tool-versions` to 22.20+, 24.5+ or 26 (official builds bundle OpenSSL 3.5). Node 18 to 21 and 23 never had it.
 
 ## Signatures (P3: plan, no change now)
 

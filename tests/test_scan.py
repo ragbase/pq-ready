@@ -40,10 +40,13 @@ class ScanSample(unittest.TestCase):
         self.assertEqual(lines, [6])
 
     def test_docker_alias_and_new_alpine_skipped(self):
-        texts = [f["text"] for f in self.by_file["Dockerfile"]]
-        self.assertEqual(len(texts), 2)
-        self.assertTrue(any("golang:1.22" in t for t in texts))
-        self.assertTrue(any("bookworm" in t for t in texts))
+        found = {f["text"]: f for f in self.by_file["Dockerfile"]}
+        self.assertEqual(len(found), 2)
+        go = [f for t, f in found.items() if "golang:1.22" in t][0]
+        old = [f for t, f in found.items() if "bookworm" in t][0]
+        self.assertEqual(go["sev"], "P2")  # a Go build stage ships its crypto/tls in the binary
+        self.assertEqual(old["sev"], "INFO")  # an interpreted runtime in a stage that is not the final one
+        self.assertIn("not the final stage", old["title"])
 
     def test_ssh_titles(self):
         titles = {f["file"]: f["title"] for f in self.res["findings"] if f["rule"] == "SSH-KEX"}
@@ -59,6 +62,12 @@ class ScanSample(unittest.TestCase):
         # a subdomain of a declared name is the user's, even under a name that looks third-party
         self.assertIn("api.shop.example.com", e["referenced_own"])
         self.assertNotIn("api.shop.example.com", e["referenced_third_party"])
+
+    def test_fix_texts(self):
+        fixes = {f["file"]: f["fix"] for f in self.res["findings"] if f["rule"] in ("SSH-KEX", "IAC-AWS-LB-POLICY")}
+        self.assertIn("KexAlgorithms -diffie-hellman-*,ecdh-sha2-nistp384,ecdh-sha2-nistp521", fixes["ssh/sshd_config"])
+        self.assertIn("Delete the line", fixes["ssh/ssh_config_bad"])
+        self.assertIn("ELBSecurityPolicy-TLS13-1-2-PQ-2025-09", fixes["infra/main.tf"])
 
     def test_referenced_classes(self):
         ref = pq_scan.classify_referenced(
@@ -79,8 +88,43 @@ class ScanSample(unittest.TestCase):
     def test_priorities(self):
         s = self.res["summary"]
         self.assertGreaterEqual(s["P1"], 10)
-        self.assertGreaterEqual(s["P2"], 4)
+        self.assertGreaterEqual(s["P2"], 3)
         self.assertGreaterEqual(s["P3"], 3)
+
+
+class Helpers(unittest.TestCase):
+    def test_node_versions(self):
+        no = pq_scan.node_without_mlkem
+        for major, minor in ((18, None), (20, 11), (21, None), (22, 19), (23, None), (24, 4)):
+            self.assertTrue(no(major, minor), (major, minor))
+        for major, minor in ((22, None), (22, 20), (24, None), (24, 5), (25, 0), (26, None)):
+            self.assertFalse(no(major, minor), (major, minor))
+
+    def test_aws_policies(self):
+        pq = lambda n: pq_scan.aws_pq_policy(n)[0]
+        self.assertEqual(pq("ELBSecurityPolicy-TLS13-1-2-2021-06"), "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09")
+        self.assertEqual(pq("ELBSecurityPolicy-TLS13-1-2-Res-2021-06"), "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09")
+        self.assertEqual(pq("ELBSecurityPolicy-TLS13-1-2-Ext1-2021-06"), "ELBSecurityPolicy-TLS13-1-2-Ext1-PQ-2025-09")
+        self.assertEqual(pq("ELBSecurityPolicy-TLS13-1-3-FIPS-2023-04"), "ELBSecurityPolicy-TLS13-1-3-FIPS-PQ-2025-09")
+        self.assertEqual(pq("ELBSecurityPolicy-2016-08"), "ELBSecurityPolicy-TLS13-1-0-PQ-2025-09")
+        self.assertEqual(pq("ELBSecurityPolicy-TLS-1-2-Ext-2018-06"), "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09")
+        self.assertEqual(pq("ELBSecurityPolicy-FS-1-2-Res-2020-10"), "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09")
+        name, note = pq_scan.aws_pq_policy("ELBSecurityPolicy-TLS-1-1-2017-01")
+        self.assertEqual(name, "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09")
+        self.assertIn("TLS 1.1", note)
+        self.assertEqual(pq("ELBSecurityPolicy-Custom"), "")
+
+    def test_ssh_removal_list(self):
+        rm = pq_scan.ssh_removal_list
+        self.assertEqual(rm(["curve25519-sha256", "ecdh-sha2-nistp256"]),
+                         "KexAlgorithms -diffie-hellman-*,ecdh-sha2-nistp384,ecdh-sha2-nistp521")
+        self.assertEqual(rm(["curve25519-sha256", "diffie-hellman-group-exchange-sha256"]),
+                         "KexAlgorithms -diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,"
+                         "diffie-hellman-group14-sha256,diffie-hellman-group14-sha1,"
+                         "diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1,"
+                         "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521")
+        self.assertEqual(rm(["ecdh-sha2-nistp256"]),
+                         "KexAlgorithms -diffie-hellman-*,ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256*")
 
 
 class ScanPrivateKey(unittest.TestCase):

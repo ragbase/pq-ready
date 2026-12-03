@@ -25,10 +25,13 @@ In Claude Code:
 /pq-ready:check
 /pq-ready:check example.com api.example.com:8443 prod-web-1
 /pq-ready:upgrade
+/pq-ready:upgrade repo P1
 ```
 
-- `check` is read-only. It writes `PQ_REPORT.md` with the findings in priority order.
-- `upgrade` edits the repository directly. It changes a server or a cloud resource only after your explicit yes for that one, with a backup, a config test and a probe after the change.
+- `check` changes nothing. It writes `PQ_REPORT.md` with the findings in priority order.
+- `upgrade` edits files in the repository (`repo`). It changes a server, a cloud resource or a file outside the repository such as `~/.ssh/config` (`infra`) only after your yes for that one, with a backup, a config test and a probe after the change.
+- When it cannot see the version of the software that reads a file, `upgrade` takes the safe path: it never writes an algorithm name that an old version would reject.
+- App encryption (RSA or ECDH in your code) is a migration: `upgrade` writes a plan and asks before it starts.
 
 You can also just ask: "Is this repo post-quantum ready?"
 
@@ -37,7 +40,7 @@ You can also just ask: "Is this repo post-quantum ready?"
 | Priority | What | Examples |
 |---|---|---|
 | **P1, fix now** | Key exchange that is not post-quantum. Traffic recorded today can be decrypted later ("harvest now, decrypt later"). | nginx, Apache, HAProxy, Caddy, Traefik, Envoy group lists; Go, Node, Python, Java, Rust TLS settings; SSH `KexAlgorithms`; RSA-OAEP and ECDH in app code; AWS load balancer policies without PQ; live endpoints that negotiate X25519 only |
-| **P2, fix soon** | Runtimes that cannot do ML-KEM | OpenSSL before 3.5, Go before 1.24 (and go.mod `go` lines before 1.24), official Node builds before 24, Debian 12, Ubuntu 25.04 or older, Alpine before 3.22, Caddy before 2.10 |
+| **P2, fix soon** | Runtimes that cannot do ML-KEM | OpenSSL before 3.5, Go before 1.24 (and go.mod `go` lines before 1.24), official Node builds before 22.20 (and 24.0 to 24.4), Debian 12, Ubuntu 25.04 or older, Alpine before 3.22, Caddy before 2.10 |
 | **P3, plan** | Classic signatures and certificates | RSA, ECDSA and Ed25519 keys, JWT RS256 and ES256, certificate key algorithms |
 | **Info** | Not quantum, but worth a look | AES-128 for long-lived data, 3DES, RC4, RSA-1024, private key files in the repo |
 

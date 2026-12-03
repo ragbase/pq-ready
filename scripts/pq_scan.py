@@ -17,7 +17,7 @@ import os
 import re
 import sys
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 MAX_BYTES = 1_500_000
 
 SKIP_DIRS = {
@@ -60,12 +60,45 @@ def ssh_kex_check(m, line, lines, i, rel, ctx):
     if any(PQ_SSH_RE.search(a) for a in algs):
         if is_server:
             return None  # the client's order decides; the server offers post-quantum
-        return {"title": "SSH client lists post-quantum key exchange, but not first (it uses its first common choice)"}
+        return {"title": "SSH client lists post-quantum key exchange, but not first (it uses its first common choice)",
+                "fix": "Move mlkem768x25519-sha256 or sntrup761x25519-sha512@openssh.com to the front of the list."}
     if val.startswith("^"):
         if is_server:
             return None  # defaults (with post-quantum) still follow on the server side
-        return {"title": "SSH client puts a classic key exchange first, so post-quantum is not used"}
-    return {}
+        return {"title": "SSH client puts a classic key exchange first, so post-quantum is not used",
+                "fix": "Delete the line. To beat a system default (macOS /etc/ssh/crypto.conf), use " + SSH_CLIENT_LINE
+                       + " where `ssh -Q kex` lists both names (OpenSSH 9.9+)."}
+    rm = ssh_removal_list(algs)
+    if is_server:
+        fix = ("Replace the line with `%s`: it keeps your classic methods, OpenSSH 9.0+ puts post-quantum first, "
+               "and sshd accepts it on every version. Do not just delete the line: that can turn finite-field DH back on."
+               % rm) if rm else "Delete the line: the defaults keep your methods and add post-quantum (OpenSSH 9.0+)."
+    else:
+        fix = ("On a machine you know: %s (names from `ssh -Q kex`). In a config shared across OpenSSH versions: `%s`."
+               % (SSH_CLIENT_LINE, rm or "delete the line"))
+    return {"fix": fix}
+
+
+SSH_CLIENT_LINE = "KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com"
+SSH_DH = ["diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512",
+          "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1",
+          "diffie-hellman-group1-sha1"]
+
+
+def ssh_removal_list(algs):
+    """A KexAlgorithms removal list that keeps exactly the classic methods of an explicit list.
+
+    The defaults keep their order (post-quantum first on OpenSSH 9.0+), and sshd accepts unknown names in it."""
+    keep = {a.lower() for a in algs}
+    rm = []
+    if not any(a.startswith("diffie-hellman") for a in keep):
+        rm.append("diffie-hellman-*")
+    else:
+        rm += [a for a in SSH_DH if a not in keep]
+    rm += [a for a in ("ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521") if a not in keep]
+    if not any(a.startswith("curve25519") for a in keep):
+        rm.append("curve25519-sha256*")
+    return ("KexAlgorithms -" + ",".join(rm)) if rm else ""
 
 
 def go_mod_check(m, line, lines, i, rel, ctx):
@@ -96,46 +129,100 @@ OLD_OS = [
 NEW_BASE = "Move to a base with OpenSSL 3.5+: Debian 13 (trixie), Ubuntu 25.10 or 26.04, Alpine 3.22+, RHEL 10."
 
 
+# Official Node builds bundle their own OpenSSL. OpenSSL 3.5+ from 22.20, 24.5, 25.0 and 26.0;
+# never in 18 to 21 or 23 (nodejs.org/dist/index.json, checked 3 Dec 2026).
+NODE_PQ_FROM = {22: 20, 24: 5}
+NODE_FIX = "Use Node 22.20+, 24.5+ or 26 (official builds with OpenSSL 3.5). Check: node -p process.versions.openssl"
+GO_FIX = "Use a supported golang image (ML-KEM needs Go 1.24+; supported in Dec 2026: 1.26 and 1.27), and go 1.24+ in go.mod."
+
+
+def node_without_mlkem(major, minor):
+    if major >= 25:
+        return False
+    if major in NODE_PQ_FROM:
+        return minor is not None and minor < NODE_PQ_FROM[major]
+    return True
+
+
 def docker_check(m, line, lines, i, rel, ctx):
     ref = m.group(1).strip()
     if "aliases" not in ctx:
         ctx["aliases"] = {a.lower() for a in re.findall(
             r"(?im)^\s*FROM\s+.+?\s+AS\s+([\w.-]+)\s*$", "\n".join(lines))}
+        ctx["last_from"] = max((k for k, x in enumerate(lines) if re.match(r"(?i)^\s*FROM\s", x)), default=-1)
     low = ref.lower().split("@")[0]
     if low == "scratch" or low in ctx["aliases"] or "$" in low:
         return None
     last = low.rsplit("/", 1)[-1]
     name, _, tag = last.partition(":")
     num = re.match(r"v?(\d+)(?:\.(\d+))?", tag or "")
+    res = None
     if name == "golang":
         if num and num.group(1) == "1" and num.group(2) and int(num.group(2)) < 24:
-            return {"title": "Base image %s: Go before 1.24 has no ML-KEM in crypto/tls" % ref,
-                    "fix": "Use golang:1.24 or later, and set go 1.24+ in go.mod."}
-        return None
-    if name == "node":
-        if num and int(num.group(1)) < 24:
-            return {"title": "Base image %s: official Node %s builds bundle OpenSSL 3.0 (no ML-KEM)" % (ref, num.group(1)),
-                    "fix": "Use a Node image where `node -p process.versions.openssl` prints 3.5 or later."}
-        return None
-    if name == "caddy":
+            res = {"title": "Base image %s: Go before 1.24 has no ML-KEM in crypto/tls" % ref, "fix": GO_FIX}
+    elif name == "node":
+        if num and node_without_mlkem(int(num.group(1)), int(num.group(2)) if num.group(2) else None):
+            res = {"title": "Base image %s: official Node builds of this version bundle OpenSSL 3.0 (no ML-KEM)" % ref,
+                   "fix": NODE_FIX}
+    elif name == "caddy":
         if num and num.group(1) == "2" and num.group(2) and int(num.group(2)) < 10:
-            return {"title": "Base image %s: Caddy before 2.10 has no ML-KEM by default" % ref,
-                    "fix": "Use caddy:2.10 or later."}
-        return None
-    probe = name + (":" + tag if tag else "")
-    for rx, why in OLD_OS:
-        if rx.search(probe) or rx.search(low):
-            return {"title": "Base image %s: %s (no ML-KEM)" % (ref, why), "fix": NEW_BASE}
-    return None
+            res = {"title": "Base image %s: Caddy before 2.10 has no ML-KEM by default" % ref,
+                   "fix": "Use caddy:2.10 or later."}
+    else:
+        probe = name + (":" + tag if tag else "")
+        for rx, why in OLD_OS:
+            if rx.search(probe) or rx.search(low):
+                res = {"title": "Base image %s: %s (no ML-KEM)" % (ref, why), "fix": NEW_BASE}
+                break
+    # A Go or Caddy build stage puts its crypto/tls into the binary; other build stages do not ship.
+    if res and i != ctx["last_from"] and name not in ("golang", "caddy"):
+        res["sev"] = "INFO"
+        res["title"] += " (not the final stage: it matters only if you ship this stage, for example with --target)"
+    return res
 
 
 def node_check(m, line, lines, i, rel, ctx):
     if rel.endswith(".tool-versions") and not re.match(r"\s*node(js)?\s", line):
         return None
     major = int(m.group(1))
-    if major >= 24:
+    minor = int(m.group(2)) if m.group(2) else None
+    if not node_without_mlkem(major, minor):
         return None
-    return {"title": "Node %d: official builds bundle OpenSSL 3.0 (no ML-KEM)" % major}
+    return {"title": "Node %s: official builds of this version bundle OpenSSL 3.0 (no ML-KEM)"
+                     % (str(major) + ("." + str(minor) if minor is not None else ""))}
+
+
+# Post-quantum ELB policies (AWS describe-ssl-policies page, checked 3 Dec 2026).
+AWS_PQ_POLICIES = {"ELBSecurityPolicy-TLS13-" + s + "-2025-09" for s in (
+    "1-0-PQ", "1-0-FIPS-PQ", "1-2-PQ", "1-2-FIPS-PQ", "1-2-Res-PQ", "1-2-Res-FIPS-PQ", "1-2-Ext0-FIPS-PQ",
+    "1-2-Ext1-PQ", "1-2-Ext1-FIPS-PQ", "1-2-Ext2-PQ", "1-2-Ext2-FIPS-PQ", "1-3-PQ", "1-3-FIPS-PQ")}
+AWS_LIST = "aws elbv2 describe-ssl-policies --query \"SslPolicies[?contains(Name,'PQ')].Name\""
+
+
+def aws_pq_policy(name):
+    """Closest post-quantum ELB policy: same lowest TLS version and same variant. Returns (name, note)."""
+    m = re.match(r"(?i)^ELBSecurityPolicy-TLS13-1-([0-3])-(?:(Res|Ext0|Ext1|Ext2)-)?(FIPS-)?\d{4}-\d{2}$", name)
+    if m:
+        low, var, fips = m.group(1), m.group(2), (m.group(3) or "").upper()
+    else:
+        m = re.match(r"(?i)^ELBSecurityPolicy-(?:TLS-|FS-)?(?:1-([0-2])-)?(?:(Res|Ext)-)?\d{4}-\d{2}$", name)
+        if not m:
+            return "", ""
+        low, var, fips = m.group(1) or "0", m.group(2), ""
+        var = None if var and var.lower() == "ext" else var
+    note = ""
+    if low == "1":
+        low, note = "2", " It drops TLS 1.1 clients; keep them with ELBSecurityPolicy-TLS13-1-0-PQ-2025-09."
+    cand = "ELBSecurityPolicy-TLS13-1-%s-%s%sPQ-2025-09" % (low, var.capitalize() + "-" if var else "", fips)
+    return (cand, note) if cand in AWS_PQ_POLICIES else ("", "")
+
+
+def aws_policy_check(m, line, lines, i, rel, ctx):
+    pq, note = aws_pq_policy(m.group(1))
+    if not pq:
+        return {}
+    return {"fix": "Use %s (same lowest TLS version and variant, with ML-KEM).%s All PQ policies: %s"
+                   % (pq, note, AWS_LIST)}
 
 
 # ---------------------------------------------------------------------- rules
@@ -145,19 +232,23 @@ RULES = [
     dict(id="TLS-NGINX-GROUPS", sev="P1", area="TLS config", need=["ssl_ecdh_curve"],
          pat=r"^\s*ssl_ecdh_curve\s+[^;#]+", ok=PQ_TLS,
          title="nginx limits TLS key exchange to classic groups",
-         fix="ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;  (nginx must run on OpenSSL 3.5+)"),
+         fix="If nginx runs on OpenSSL 3.5+: ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1; "
+             "If you do not know the OpenSSL version: delete the line (OpenSSL 3.0 rejects the name and nginx stops)."),
     dict(id="TLS-K8S-NGINX-GROUPS", sev="P1", area="TLS config", need=["ssl-ecdh-curve"],
          pat=r"ssl-ecdh-curve[\"']?\s*:\s*\S+", ok=PQ_TLS,
          title="ingress-nginx limits TLS key exchange to classic groups",
-         fix="ssl-ecdh-curve: \"X25519MLKEM768:X25519:prime256v1\"  (controller image with OpenSSL 3.5+)"),
+         fix="If the controller runs on OpenSSL 3.5+ (kubectl exec <pod> -- nginx -V): "
+             "ssl-ecdh-curve: \"X25519MLKEM768:X25519:prime256v1\". If you do not know: remove the key."),
     dict(id="TLS-APACHE-GROUPS", sev="P1", area="TLS config", need=["sslopensslconfcmd"],
          pat=r"(?i)SSLOpenSSLConfCmd\s+(Curves|Groups)\s+\S+", ok=PQ_TLS,
          title="Apache limits TLS key exchange to classic groups",
-         fix="SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:prime256v1  (OpenSSL 3.5+)"),
+         fix="On OpenSSL 3.5+: SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:prime256v1. "
+             "If you do not know the OpenSSL version: delete the line."),
     dict(id="TLS-HAPROXY-GROUPS", sev="P1", area="TLS config", need=["curves"], files=r"(?i)haproxy",
          pat=r"(?i)(ssl-default-(bind|server)-curves\s+\S+|\bcurves\s+\S+)", ok=PQ_TLS,
          title="HAProxy limits TLS key exchange to classic groups",
-         fix="ssl-default-bind-curves X25519MLKEM768:X25519:P-256  (HAProxy built with OpenSSL 3.5+)"),
+         fix="If haproxy -vv shows OpenSSL 3.5+: ssl-default-bind-curves X25519MLKEM768:X25519:P-256. "
+             "If you do not know: delete the line."),
     dict(id="TLS-CADDY-GROUPS", sev="P1", area="TLS config", need=["curves"], files=r"(?i)caddy",
          pat=r"^\s*curves\s+\S+", ok=PQ_TLS,
          title="Caddy limits TLS key exchange to classic groups",
@@ -185,7 +276,8 @@ RULES = [
     dict(id="TLS-NODE-GROUPS", sev="P1", area="TLS in code", need=["ecdhcurve"],
          files=r"(?i)\.(js|mjs|cjs|jsx|ts|tsx)$", pat=r"ecdhCurve\s*[:=]", ok=PQ_TLS, win=1,
          title="Node TLS sets ecdhCurve without ML-KEM",
-         fix="ecdhCurve: 'X25519MLKEM768:X25519:P-256'  (Node runtime on OpenSSL 3.5+), or remove it."),
+         fix="On Node 22.20+, 24.5+ or 26: ecdhCurve: 'X25519MLKEM768:X25519:P-256'. "
+             "If you do not know the Node version: remove the option."),
     dict(id="TLS-PY-GROUPS", sev="P1", area="TLS in code", need=["set_ecdh_curve", "set_groups"],
          files=r"\.py$", pat=r"\.(set_ecdh_curve|set_groups)\(", ok=PQ_TLS,
          title="Python TLS context pins classic curves",
@@ -205,8 +297,7 @@ RULES = [
     dict(id="SSH-KEX", sev="P1", area="SSH config", need=["kexalgorithms"],
          pat=r"(?i)^\s*KexAlgorithms[\s=]+[\"']?([^\s\"']+)", fn=ssh_kex_check,
          title="SSH key exchange list without post-quantum",
-         fix="KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com  "
-             "(use only names that `ssh -Q kex` lists on that machine)"),
+         fix=SSH_CLIENT_LINE + "  (use only names that `ssh -Q kex` lists on that machine)"),
     dict(id="APP-RSA-ENCRYPT", sev="P1", area="App encryption", files=CODE,
          need=["oaep", "publicencrypt", "privatedecrypt", "encryptpkcs1v15", "cipher.getinstance",
                "openssl_public_encrypt", "openssl_seal", "public_encrypt", "rsaencryptionpadding"],
@@ -245,14 +336,13 @@ RULES = [
          title="Base image cannot do ML-KEM", fix=NEW_BASE),
     dict(id="RT-NODE-VERSION", sev="P2", area="Runtime",
          files=r"(^|/)(\.nvmrc|\.node-version|\.tool-versions)$", need=[],
-         pat=r"^\s*(?:nodejs\s+|node\s+)?v?(\d+)", fn=node_check,
+         pat=r"^\s*(?:nodejs\s+|node\s+)?v?(\d+)(?:\.(\d+))?", fn=node_check,
          title="Node version without ML-KEM",
-         fix="Use a Node release where `node -p process.versions.openssl` prints 3.5 or later."),
+         fix=NODE_FIX),
     dict(id="IAC-AWS-LB-POLICY", sev="P1", area="Cloud config", need=["elbsecuritypolicy"],
-         pat=r"(ELBSecurityPolicy[\w-]*)", ok=r"(?i)PQ",
+         pat=r"(ELBSecurityPolicy[\w-]*)", ok=r"(?i)PQ", fn=aws_policy_check,
          title="AWS load balancer TLS policy without post-quantum",
-         fix="Use an ELB policy with PQ in its name: aws elbv2 describe-ssl-policies "
-             "--query \"SslPolicies[?contains(Name,'PQ')].Name\""),
+         fix="Use an ELB policy with PQ in its name: " + AWS_LIST),
     dict(id="SIG-JWT-CLASSIC", sev="P3", area="Signatures",
          need=["rs256", "rs384", "rs512", "es256", "es384", "es512", "ps256", "ps384", "ps512", "eddsa"],
          files=r"(?i)\.(py|js|mjs|cjs|jsx|ts|tsx|go|java|kt|cs|php|rb|rs|json|ya?ml|toml|env|properties)$",

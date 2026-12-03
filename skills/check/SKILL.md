@@ -31,12 +31,12 @@ Tools (Python 3.9+, standard library only):
 5. **SSH.** Run `pq_probe.py ssh <hosts>` on the SSH hosts in scope (aliases from `~/.ssh/config` work). The probe stops before login on the target. When the alias uses a ProxyJump host, ssh logs in to the jump host as it is configured. `CLIENT-FIX` means the server is ready and only the client config must change. `SERVER-FIX` means the server must change.
 6. **Servers you can log in to.** For each server behind a `CLASSIC` endpoint or a `SERVER-FIX`, run `pq_probe.py server <host>` (fixed read-only commands). It shows what ends TLS on port 443 and which OpenSSL it uses. To find the server behind a domain, compare `dig +short <domain>` with the `hostname` line of `ssh -G <alias>` for the user's SSH aliases. If no alias matches, ask the user which host serves it.
 7. **Cloud (read-only).** Only when the provider CLI is installed and already logged in. Never log in for the user and never change anything. First check that the logged-in account or project is the one this repo deploys to (`aws sts get-caller-identity`, `gcloud config list`, `az account show`). If you are not sure, ask before you read it. Use the recipes below, then add each cloud endpoint to the TLS probe.
-8. **Report.** Write `PQ_REPORT.md` at the repo root in the format below. Then tell the user in at most 5 lines: the counts, the first fix to make, the report path. Offer `/pq-ready:upgrade`.
+8. **Report.** Write `PQ_REPORT.md` at the repo root in the format below. Then tell the user in at most 5 lines: the counts, the first fix to make, the report path. Offer `/pq-ready:upgrade`, unless the upgrade skill called this check.
 
 ## Priorities
 
 - **P1, fix now** (harvest now, decrypt later: traffic recorded today can be decrypted later): TLS and SSH key exchange without ML-KEM, app code that encrypts with RSA or ECDH, settings that turn post-quantum off, cloud load balancer policies without post-quantum.
-- **P2, fix soon:** runtimes and images that cannot do ML-KEM (OpenSSL before 3.5, Go before 1.24 or a go.mod go line before 1.24, official Node builds before 24, Debian 12, Ubuntu 25.04 or older, Alpine before 3.22, RHEL 9 family, Caddy before 2.10).
+- **P2, fix soon:** runtimes and images that cannot do ML-KEM (OpenSSL before 3.5, Go before 1.24 or a go.mod go line before 1.24, official Node builds before 22.20, 24.0 to 24.4, and Node 23, Debian 12, Ubuntu 25.04 or older, Alpine before 3.22, RHEL 9 family, Caddy before 2.10).
 - **P3, plan:** signatures and certificates (RSA, ECDSA, Ed25519, JWT RS256 or ES256). The standards exist (ML-DSA, SLH-DSA), but most certificate authorities, browsers and libraries do not use them yet. Plan, do not rush.
 - **Info:** AES-128 for data kept secret for years (prefer AES-256); old weak crypto (3DES, RC4, RSA-1024); private key files in the repository folder.
 
@@ -80,6 +80,10 @@ Repository: <name> | Date: <YYYY-MM-DD> | Tool: pq-ready <version>
 (same columns)
 ## Plan (P3)
 (same columns)
+## Migrations to plan
+(added by /pq-ready:upgrade: app encryption and key changes that need a plan and a yes)
+## Fixed on <YYYY-MM-DD>
+(added by /pq-ready:upgrade: Rule | Where | Change | Checked with)
 ## This computer
 (SSH client line, OpenSSL for the probes, runtimes; from pq_probe.py local)
 ## Info

@@ -9,7 +9,7 @@
     {
       "name": "pq-ready",
       "description": "Find and fix cryptography that is not post-quantum ready in your code, servers and cloud (TLS and SSH with ML-KEM, app encryption, runtimes).",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "author": {
         "name": "RAGbase"
       },
